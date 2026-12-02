@@ -24,7 +24,7 @@ import NewEsimNotice from '@/components/checkout/NewEsimNotice';
 import PartnerReferralField from '@/components/checkout/PartnerReferralField';
 import { PLAN_VALIDITY_DAYS, plannedExpiryDate, activationToday } from '@/lib/plan-validity';
 import LegalAcceptance from '@/components/legal/LegalAcceptance';
-import { AuthApi, BundlesApi, extractAuthTokenFromBody, OrderApi } from '@/lib/api';
+import { AuthApi, BundlesApi, extractAuthTokenFromBody, OrderApi, PartnerGuestCheckoutApi, type PartnerGuestInvitation } from '@/lib/api';
 import { isPurchasableBundle, type BundlesResponse } from '@/lib/bundles';
 import { AUTH_STORAGE_SYNC } from '@/lib/auth-context';
 import {
@@ -129,6 +129,9 @@ function defaultActivationDates() {
 export default function CheckoutPage() {
   const router = useRouter();
   const [cart, setCart] = useState<Cart | null>(null);
+  const [guestInvite, setGuestInvite] = useState<{ token: string; details: PartnerGuestInvitation } | null>(null);
+  const [guestInviteError, setGuestInviteError] = useState('');
+  const [guestBundleReady, setGuestBundleReady] = useState(false);
   const [step, setStep] = useState<Step>('register');
   const [isTopUpFlow, setIsTopUpFlow] = useState(false);
 
@@ -211,6 +214,34 @@ export default function CheckoutPage() {
   }, [checkoutRevealed]);
 
   useEffect(() => {
+    const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('guest');
+    if (inviteToken !== null) {
+      const controller = new AbortController();
+      PartnerGuestCheckoutApi.preview(inviteToken, controller.signal).then((result) => {
+        if (controller.signal.aborted) return;
+        if (!result.ok) {
+          setGuestInviteError(apiErrorMessage(result.body, 'This invitation is unavailable. Ask your partner to resend it.'));
+          return;
+        }
+        const details = result.body as PartnerGuestInvitation;
+        const activation = details.arrival > todayIso() ? details.arrival : todayIso();
+        setGuestInvite({ token: inviteToken, details });
+        setFullName(details.name);
+        setEmail(details.email);
+        setCart({
+          bundle: { ...details.bundle, data_mb: details.bundle.data_mb ?? undefined, price: 0, currency: 'USD' },
+          country: details.country,
+          countryName: details.country,
+          simType: 'esim',
+          tripArrivalDate: activation,
+          tripDepartureDate: plannedExpiryDate(activation),
+        });
+      }).catch(() => {
+        if (!controller.signal.aborted) setGuestInviteError('Could not load the invitation. Refresh to try again.');
+      });
+      return () => controller.abort();
+    }
+
     const raw = localStorage.getItem('cart');
     if (raw) {
       try {
@@ -320,6 +351,16 @@ export default function CheckoutPage() {
     return () => window.clearInterval(id);
   }, [step, resendCooldownEndsAt]);
 
+  if (guestInviteError) {
+    return (
+      <main className="mx-auto max-w-lg px-4 py-16">
+        <h1 className="text-2xl font-extrabold text-slate-900">Prepaid eSIM invitation</h1>
+        <p role="alert" className="mt-3 text-sm text-red-700">{guestInviteError}</p>
+        <Link href="/dashboard" className="mt-5 inline-block text-sm font-bold text-emerald-700">Go to My Dashboard</Link>
+      </main>
+    );
+  }
+
   if (!cart) {
     return (
       <div
@@ -333,7 +374,7 @@ export default function CheckoutPage() {
 
   const total = Number(cart.bundle.price ?? 0);
   const currency = cart.bundle.currency ?? 'USD';
-  const validityDays = PLAN_VALIDITY_DAYS;
+  const validityDays = guestInvite?.details.bundle.validity_days ?? PLAN_VALIDITY_DAYS;
   const expiryDate =
     plannedExpiryDate(cart.tripArrivalDate ?? todayIso());
 
@@ -355,7 +396,7 @@ export default function CheckoutPage() {
         tripArrivalDate: newDateIso,
         tripDepartureDate: plannedExpiryDate(newDateIso),
       };
-      localStorage.setItem('cart', JSON.stringify(updated));
+      if (!guestInvite) localStorage.setItem('cart', JSON.stringify(updated));
       return updated;
     });
 
@@ -418,11 +459,15 @@ export default function CheckoutPage() {
       setRegisterError('Please enter a valid email address.');
       return;
     }
-    if (password.length < 8) {
+    if (!guestInvite?.details.existingAccount && password.length < 8) {
       setRegisterError('Password must be at least 8 characters.');
       return;
     }
-    if (password !== passwordConfirm) {
+    if (guestInvite?.details.existingAccount && !password) {
+      setRegisterError('Enter your existing Travela password.');
+      return;
+    }
+    if (!guestInvite?.details.existingAccount && password !== passwordConfirm) {
       setRegisterError('Passwords do not match.');
       return;
     }
@@ -436,6 +481,37 @@ export default function CheckoutPage() {
     setActivationDateError('');
     setRegisterSubmitting(true);
     try {
+      if (guestInvite) {
+        const result = await PartnerGuestCheckoutApi.claim({
+          token: guestInvite.token,
+          name: trimmedName,
+          nationality: nationality.trim(),
+          password,
+          password_confirmation: guestInvite.details.existingAccount ? password : passwordConfirm,
+          activation_date: cart.tripArrivalDate ?? todayIso(),
+          accepted_legal: acceptedLegal,
+        });
+        if (!result.ok) {
+          setRegisterError(apiErrorMessage(result.body, 'Could not claim this eSIM.'));
+          return;
+        }
+        const details = result.body as { token?: string; user?: { id: number; email: string }; bundleReady?: boolean };
+        if (!details.token || !details.user?.id) {
+          setRegisterError('The eSIM was claimed. Sign in to open your Travela account.');
+          return;
+        }
+        clearBalancePoll();
+        localStorage.removeItem('lastPurchase');
+        localStorage.removeItem('pendingPayment');
+        localStorage.setItem('token', details.token);
+        localStorage.setItem('user', JSON.stringify(details.user));
+        window.dispatchEvent(new Event(AUTH_STORAGE_SYNC));
+        window.history.replaceState(window.history.state, '', '/checkout');
+        setGuestBundleReady(details.bundleReady === true);
+        setStep('success');
+        return;
+      }
+
       const result = await AuthApi.register({
         name: trimmedName,
         email: trimmedEmail,
@@ -808,7 +884,7 @@ export default function CheckoutPage() {
     }
   };
 
-  const visibleSteps = isTopUpFlow ? TOPUP_STEPS : STEPS;
+  const visibleSteps = guestInvite ? STEPS.slice(0, 1) : isTopUpFlow ? TOPUP_STEPS : STEPS;
   const currentStepIdx = visibleSteps.findIndex((s) => s.id === step);
 
   if (step === 'success' && isTopUpFlow) {
@@ -838,7 +914,11 @@ export default function CheckoutPage() {
           </div>
           <h1 className="text-2xl font-extrabold text-slate-900 mb-2">You&apos;re all set!</h1>
           <p className="text-slate-500 text-sm mb-2 leading-relaxed">
-            {cart.simType === 'esim' ? (
+            {guestInvite ? (
+              guestBundleReady
+                ? 'Your prepaid eSIM is linked to your account and your bundle is ready.'
+                : 'Your eSIM is linked to your account. You can check your prepaid bundle status in your dashboard.'
+            ) : cart.simType === 'esim' ? (
               <>
                 Your eSIM is scheduled to activate on{' '}
                 <strong className="text-slate-700">
@@ -850,9 +930,11 @@ export default function CheckoutPage() {
               'Your physical SIM card order is confirmed. We will be in touch for collection or delivery.'
             )}
           </p>
-          <p className="text-slate-500 text-sm mb-8">
-            A transaction confirmation has been sent to <strong>{email}</strong>.
-          </p>
+          {!guestInvite && (
+            <p className="text-slate-500 text-sm mb-8">
+              A transaction confirmation has been sent to <strong>{email}</strong>.
+            </p>
+          )}
 
           {/* App download CTA */}
           <div
@@ -912,7 +994,7 @@ export default function CheckoutPage() {
       {/* Back + steps — same width as the body cards */}
       <div className="bg-white border-b border-slate-100">
         <div className="max-w-3xl mx-auto px-4 pt-4 pb-5">
-          <div className="flex items-center justify-between gap-3 mb-4">
+          {!guestInvite && <div className="flex items-center justify-between gap-3 mb-4">
             <button
               type="button"
               onClick={() => {
@@ -933,7 +1015,7 @@ export default function CheckoutPage() {
             >
               {leavingCheckout ? 'Leaving…' : 'Change plan'}
             </button>
-          </div>
+          </div>}
           <div className="flex items-start w-full">
             {visibleSteps.map((s, i) => {
               const isFirst = i === 0;
@@ -991,9 +1073,15 @@ export default function CheckoutPage() {
         {/* ── STEP 1: REGISTER ─────────────────────────────────────────── */}
         {step === 'register' && (
           <div>
-            <h2 className="text-xl font-extrabold text-slate-900 mb-1">Create your account</h2>
+            <h2 className="text-xl font-extrabold text-slate-900 mb-1">
+              {guestInvite?.details.existingAccount ? 'Claim your prepaid eSIM' : 'Create your account'}
+            </h2>
             <p className="text-sm text-slate-500 mb-6">
-              Register to complete checkout. You&apos;ll confirm with a code on the next step.
+              {guestInvite
+                ? guestInvite.details.existingAccount
+                  ? 'Your partner covered the cost. Use your existing Travela password to claim the eSIM.'
+                  : 'Complete your details to claim the eSIM your partner paid for.'
+                : 'Register to complete checkout. You’ll confirm with a code on the next step.'}
             </p>
 
             {/* Order summary */}
@@ -1011,7 +1099,7 @@ export default function CheckoutPage() {
                   <p className="text-sm font-black text-slate-900">{cart.bundle.name}</p>
                   <p className="text-sm font-bold text-slate-800">{formatMb(cart.bundle.data_mb)}</p>
                   <p className="text-xs text-slate-500">
-                    {PLAN_VALIDITY_DAYS} days ·{' '}
+                    {validityDays} days ·{' '}
                     {cart.simType === 'esim' ? 'eSIM' : 'Physical SIM'}
                   </p>
                 </div>
@@ -1047,7 +1135,7 @@ export default function CheckoutPage() {
                   <p className="text-xs font-medium text-red-600 mt-2">{activationDateError}</p>
                 )}
                 <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                  Defaults to today. Change it if you want your eSIM to activate on a later date.
+                  {guestInvite ? 'Your partner supplied this date. You can change it before claiming your eSIM.' : 'Defaults to today. Change it if you want your eSIM to activate on a later date.'}
                 </p>
                 <p className="text-xs font-semibold mt-2 leading-relaxed" style={{ color: '#112116' }}>
                   Your plan is valid for {validityDays} days from activation. It will expire on{' '}
@@ -1058,8 +1146,7 @@ export default function CheckoutPage() {
                     className="text-xs font-semibold mt-2 rounded-lg px-3 py-2"
                     style={{ backgroundColor: 'rgba(217,119,6,0.1)', color: '#b45309' }}
                   >
-                    Your eSIM will activate on {formatDisplayDate(cart.tripArrivalDate)}, not immediately after
-                    payment.
+                    Your eSIM is scheduled to activate on {formatDisplayDate(cart.tripArrivalDate)}.
                   </p>
                 )}
               </div>
@@ -1102,6 +1189,7 @@ export default function CheckoutPage() {
                     autoComplete="email"
                     placeholder="your@email.com"
                     value={email}
+                    readOnly={guestInvite !== null}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:border-slate-400"
                   />
@@ -1115,8 +1203,8 @@ export default function CheckoutPage() {
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    placeholder="At least 8 characters"
+                    autoComplete={guestInvite?.details.existingAccount ? 'current-password' : 'new-password'}
+                    placeholder={guestInvite?.details.existingAccount ? 'Your Travela password' : 'At least 8 characters'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full px-4 pr-11 py-3 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:border-slate-400"
@@ -1132,7 +1220,7 @@ export default function CheckoutPage() {
                 </div>
               </div>
 
-              <div>
+              {!guestInvite?.details.existingAccount && <div>
                 <label className="text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5 block">
                   Confirm Password <span className="text-red-400">*</span>
                 </label>
@@ -1154,7 +1242,7 @@ export default function CheckoutPage() {
                     {showPasswordConfirm ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
-              </div>
+              </div>}
             </div>
 
             <div className="mb-4">
@@ -1183,7 +1271,7 @@ export default function CheckoutPage() {
             >
               {registerSubmitting
                 ? <><Loader2 size={18} className="animate-spin" /> Creating…</>
-                : <>Continue <ArrowRight size={18} /></>}
+                : <>{guestInvite ? 'Claim eSIM' : 'Continue'} <ArrowRight size={18} /></>}
             </button>
           </div>
         )}

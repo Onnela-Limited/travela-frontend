@@ -235,6 +235,33 @@ export const KycApi = {
   get: async () => ({ data: {} }),
 };
 
+export type PartnerGuestInvitation = {
+  name: string;
+  email: string;
+  arrival: string;
+  country: string;
+  existingAccount: boolean;
+  bundle: { id: number; name: string; data_mb: number | null; validity_days: number };
+};
+
+export const PartnerGuestCheckoutApi = {
+  preview: async (token: string, signal: AbortSignal): Promise<ApiResult> =>
+    toApiResult(await fetch(PUBLIC_API_BASE + '/public/partner-stock-invitation/preview', {
+      method: 'POST', cache: 'no-store', signal,
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    })),
+  claim: async (data: {
+    token: string; name: string; password: string; password_confirmation: string;
+    nationality: string; activation_date: string; accepted_legal: boolean;
+  }): Promise<ApiResult> =>
+    toApiResult(await fetch(PUBLIC_API_BASE + '/public/partner-stock-invitation/claim', {
+      method: 'POST', cache: 'no-store',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })),
+};
+
 export const AuthApi = {
   /** GET /me — validate current bearer token and refresh user payload */
   me: async (): Promise<ApiResult> => {
