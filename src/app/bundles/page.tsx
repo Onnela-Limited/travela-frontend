@@ -7,6 +7,7 @@ import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BundlesApi, EsimsApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import NewEsimNotice from '@/components/checkout/NewEsimNotice';
+import PartnerReferralDialog from '@/components/checkout/PartnerReferralDialog';
 import {
   type Bundle,
   type BundlesResponse,
@@ -61,6 +62,7 @@ function BundlesContent() {
   const [browseAllPlans, setBrowseAllPlans] = useState(false);
   const [expiredNumberMessage, setExpiredNumberMessage] = useState('');
 
+  const [showReferralDialog, setShowReferralDialog] = useState(false);
   const step2Ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -155,7 +157,7 @@ function BundlesContent() {
     setSelectedBundleId(id);
   };
 
-  const handleCheckout = async () => {
+  const handleCheckout = async (referralCode: string | null = null) => {
     if (!selectedBundle) return;
     let checkoutMode: CheckoutMode =
       topupParam === '1' && !expiredNumberMessage ? 'topup' : 'standard';
@@ -219,6 +221,7 @@ function BundlesContent() {
         countryName,
         simType: SIM_TYPE,
         checkoutMode,
+        ...(checkoutMode === 'standard' && referralCode ? { referralCode } : {}),
         ...(user_esim_id != null ? { user_esim_id, msisdn, current_data_mb } : {}),
       })
     );
@@ -503,8 +506,16 @@ function BundlesContent() {
               {!authLoading && !isAuthenticated && topupParam !== '1' && <NewEsimNotice />}
               <button
                 type="button"
-                onClick={handleCheckout}
-                className="w-full flex items-center justify-center gap-2 px-5 py-4 rounded-xl text-sm font-bold text-white hover:opacity-95"
+                disabled={authLoading}
+                onClick={() => {
+                  if (isAuthenticated || topupParam === '1') {
+                    void handleCheckout();
+                  } else {
+                    setShowReferralDialog(true);
+                  }
+                }}
+                aria-haspopup={!isAuthenticated && topupParam !== '1' ? 'dialog' : undefined}
+                className="w-full flex items-center justify-center gap-2 px-5 py-4 rounded-xl text-sm font-bold text-white hover:opacity-95 disabled:opacity-50"
                 style={{ backgroundColor: '#112116' }}
               >
                 Continue
@@ -512,6 +523,16 @@ function BundlesContent() {
               </button>
             </div>
           </div>
+        )}
+
+        {showReferralDialog && (
+          <PartnerReferralDialog
+            onClose={() => setShowReferralDialog(false)}
+            onContinue={(code) => {
+              setShowReferralDialog(false);
+              void handleCheckout(code);
+            }}
+          />
         )}
 
         <div className="h-8" />

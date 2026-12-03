@@ -21,7 +21,6 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import NationalitySelect from '@/components/checkout/NationalitySelect';
 import NewEsimNotice from '@/components/checkout/NewEsimNotice';
-import PartnerReferralField from '@/components/checkout/PartnerReferralField';
 import { PLAN_VALIDITY_DAYS, plannedExpiryDate, activationToday } from '@/lib/plan-validity';
 import LegalAcceptance from '@/components/legal/LegalAcceptance';
 import { AuthApi, BundlesApi, extractAuthTokenFromBody, OrderApi, PartnerGuestCheckoutApi, type PartnerGuestInvitation } from '@/lib/api';
@@ -57,6 +56,7 @@ interface Cart {
   /** YYYY-MM-DD — plan expiry, derived from activation date + validity */
   tripDepartureDate?: string;
   checkoutMode?: 'standard' | 'topup';
+  referralCode?: string;
   /** Required for top-up: user's assigned SIM */
   user_esim_id?: number;
   msisdn?: string;
@@ -585,7 +585,7 @@ export default function CheckoutPage() {
       throw new Error('This bundle is currently unavailable. Please go back and choose an available plan.');
     }
     const payload = buildOrderPayload(userId);
-    let orderRes = await OrderApi.create(payload);
+    const orderRes = await OrderApi.create(payload);
 
     if (!orderRes.ok) {
       throw new Error(apiErrorMessage(orderRes.body, `Order submission failed (HTTP ${orderRes.status}).`));
@@ -734,7 +734,8 @@ export default function CheckoutPage() {
     return {
       draft_id: orderDraftId,
       user_id: userId,
-      checkoutMode: cart.checkoutMode ?? (isTopUpFlow ? 'topup' : 'standard'),
+      checkoutMode: topUp ? 'topup' : 'standard',
+      ...(!topUp && cart.referralCode ? { referral_code: cart.referralCode } : {}),
       ...(topUp && cart.user_esim_id
         ? { user_esim_id: cart.user_esim_id }
         : {}),
@@ -1060,14 +1061,8 @@ export default function CheckoutPage() {
       </div>
 
       <div className="max-w-3xl mx-auto px-4 py-8">
-        {/* Referral is entered once on payment and kept in a cookie for the order. */}
-        {step === 'payment' && (
-          <>
-            {cart.simType === 'esim' && cart.checkoutMode !== 'topup' && !isTopUpFlow && (
-              <NewEsimNotice />
-            )}
-            <PartnerReferralField />
-          </>
+        {step === 'payment' && cart.simType === 'esim' && cart.checkoutMode !== 'topup' && !isTopUpFlow && (
+          <NewEsimNotice />
         )}
 
         {/* ── STEP 1: REGISTER ─────────────────────────────────────────── */}

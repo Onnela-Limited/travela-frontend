@@ -7,12 +7,14 @@ import ts from 'typescript';
 
 const require = createRequire(import.meta.url);
 const jsx = require('react/jsx-runtime');
-const compiled = ts.transpileModule(readFileSync(new URL('../src/components/checkout/PartnerReferralField.tsx', import.meta.url), 'utf8'), {
+const compiled = ts.transpileModule(readFileSync(new URL('../src/components/checkout/PartnerReferralDialog.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const tick = () => new Promise(resolve => setImmediate(resolve));
-async function mount({ saved = null, change } = {}) {
+async function mountDialog({ saved = null, change } = {}) {
   const states = [], effects = [], calls = [];
+  const continued = [];
+  const props = { onContinue: code => continued.push(code) };
   let cursor = 0, first = true, tree;
   const hooks = {
     useState(initial) {
@@ -27,13 +29,14 @@ async function mount({ saved = null, change } = {}) {
   vm.runInNewContext(compiled, { exports, AbortController, Error, fetch: async () => ({ ok: true, json: async () => ({ referral: saved ? { code: saved } : null }) }), require: name => {
     if (name === 'react') return hooks;
     if (name === 'react/jsx-runtime') return jsx;
+    if (name === 'lucide-react') return { ArrowRight: () => null, Tag: () => null, X: () => null };
     if (name === '@/lib/referral-client') return { changeReferral: async code => {
       calls.push(code);
       return change ? change(code) : { referral: code ? { code } : null };
     } };
     throw new Error(`Unexpected import: ${name}`);
   } });
-  function render() { cursor = 0; tree = exports.default(); first = false; return tree; }
+  function render() { cursor = 0; tree = exports.default(props); first = false; return tree; }
   function elements(node) {
     if (!node || typeof node !== 'object') return [];
     const children = node.props?.children;
@@ -41,58 +44,73 @@ async function mount({ saved = null, change } = {}) {
   }
   const find = predicate => elements(tree).find(predicate);
   render(); effects.forEach(effect => effect()); await tick(); render();
-  return { calls, render, find, text: () => {
+  return { calls, render, find, continued, text: () => {
     const text = node => typeof node === 'string' ? node : !node || typeof node !== 'object' ? '' : [node.props?.children].flat(Infinity).map(text).join(' ');
     return text(tree);
   }, edit: value => find(el => el.type === 'input').props.onChange({ target: { value } }) };
 }
 
-test('pasting a full code applies it automatically with no Apply button', async () => {
-  const ui = await mount();
+const childButton = (ui, label) => ui.find(el => el.type === 'button' && el.props.children === label);
+const submitCode = ui => ui.find(el => el.type === 'form').props.onSubmit({ preventDefault() {} });
+
+test('the bundle referral popup reveals the field only when the guest chooses to enter a code', async () => {
+  const ui = await mountDialog();
+  assert.match(ui.text(), /Do you have a referral code/);
+  assert.equal(ui.find(el => el.type === 'input'), undefined);
+  childButton(ui, 'Yes, enter a code').props.onClick();
+  ui.render();
+  ui.edit('BAD');
+  ui.render();
+  submitCode(ui);
+  ui.render();
+  assert.match(ui.text(), /8-character referral code/);
+  assert.deepEqual(ui.calls, []);
+
   ui.edit(' trv-2lalhkyy ');
+  ui.render();
+  assert.deepEqual(ui.calls, []);
+  submitCode(ui);
+  await tick();
   assert.deepEqual(ui.calls, ['2LALHKYY']);
-  await tick(); ui.render();
-  assert.match(ui.text(), /Partner code saved.*2LALHKYY/);
-  assert.equal(ui.find(el => el.type === 'button' && el.props.children === 'Apply code'), undefined);
+  assert.deepEqual(ui.continued, ['2LALHKYY']);
 });
 
-test('typing applies only once the code is complete', async () => {
-  const ui = await mount();
-  for (const value of ['T','TRV-','TRV-2LALHKY']) { ui.edit(value); ui.render(); }
-  assert.equal(ui.calls.length, 0);
-  ui.edit('TRV-2LALHKYY');
-  await tick(); ui.render();
-  assert.deepEqual(ui.calls, ['2LALHKYY']);
+test('an existing referral can be used or removed before entering checkout', async () => {
+  const saved = '2LALHKYY';
+  const keep = await mountDialog({ saved });
+  assert.match(keep.text(), /2LALHKYY/);
+  const useSaved = keep.find(el => el.type === 'button' && Array.isArray(el.props.children)
+    && el.props.children[0].trim() === 'Use saved code');
+  useSaved.props.onClick();
+  assert.deepEqual(keep.calls, []);
+  assert.deepEqual(keep.continued, [saved]);
+
+  let finish;
+  const skip = await mountDialog({ saved, change: () => new Promise(resolve => { finish = resolve; }) });
+  childButton(skip, 'Continue without a code').props.onClick();
+  assert.deepEqual(skip.calls, [null]);
+  assert.deepEqual(skip.continued, []);
+  finish({ referral: null });
+  await tick();
+  assert.deepEqual(skip.continued, [null]);
 });
 
-test('codes saved by URL and QR links are displayed as applied without resubmission', async () => {
-  const ui = await mount({ saved: 'TRV-2LALHKYY' });
-  assert.match(ui.text(), /Partner code saved.*2LALHKYY/);
-  assert.equal(ui.calls.length, 0);
-});
-
-test('Change opens the saved code for editing, and Remove or clearing the input removes it', async () => {
-  for (const clear of [ui => ui.edit(''), ui => ui.find(el => el.type === 'button' && el.props.children === 'Remove').props.onClick()]) {
-    const ui = await mount({ saved: 'TRV-2LALHKYY' });
-    ui.find(el => el.type === 'button' && el.props.children === 'Change').props.onClick();
-    ui.render();
-    clear(ui);
-    await tick(); ui.render();
-    assert.deepEqual(ui.calls, [null]);
-    assert.doesNotMatch(ui.text(), /Partner code saved/);
-  }
-});
-
-test('failed automatic application keeps the entered code and Retry submits that code', async () => {
-  let attempts = 0;
-  const ui = await mount({ change: async code => {
-    if (++attempts === 1) throw new Error('Please try again.');
-    return { referral: { code } };
+test('a rejected referral stays in the popup and the guest can skip it', async () => {
+  const ui = await mountDialog({ change: async code => {
+    if (code) throw new Error('Enter an active partner code.');
+    return { referral: null };
   } });
-  ui.edit('TRV-2LALHKYY'); await tick(); ui.render();
-  assert.equal(ui.find(el => el.type === 'input').props.value, '2LALHKYY');
-  ui.find(el => el.type === 'button' && el.props.children === 'Retry').props.onClick();
-  await tick(); ui.render();
-  assert.deepEqual(ui.calls, ['2LALHKYY','2LALHKYY']);
-  assert.match(ui.text(), /Partner code saved/);
+  childButton(ui, 'Yes, enter a code').props.onClick();
+  ui.render();
+  ui.edit('2LALHKYY');
+  ui.render();
+  submitCode(ui);
+  await tick();
+  ui.render();
+  assert.match(ui.text(), /Enter an active partner code/);
+  assert.deepEqual(ui.continued, []);
+  childButton(ui, 'Continue without a code').props.onClick();
+  await tick();
+  assert.deepEqual(ui.calls, ['2LALHKYY', null]);
+  assert.deepEqual(ui.continued, [null]);
 });

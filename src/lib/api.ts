@@ -4,7 +4,6 @@
  * Override with NEXT_PUBLIC_BASE_URL (no trailing slash) if needed.
  */
 
-import { waitForReferralChange } from './referral-client';
 
 const PUBLIC_API_BASE =
   process.env.NEXT_PUBLIC_BASE_URL?.replace(/\/+$/, "") ??
@@ -395,30 +394,10 @@ export const OrderApi = {
   },
   /** POST /orders */
   create: async (payload: unknown): Promise<ApiResult> => {
-    try {
-      await waitForReferralChange();
-    } catch {
-      return {
-        ok: false,
-        status: 422,
-        body: {
-          message:
-            'The partner code was not applied. Check it before continuing to payment.',
-        },
-      };
-    }
-    // Re-check the stored referral cookie immediately before creating an order.
-    const referralResponse = await fetch('/api/referral', { cache: 'no-store' });
-    if (!referralResponse.ok) return toApiResult(referralResponse);
-    const referralData = await referralResponse.json();
-    const attributedPayload = {
-      ...(payload && typeof payload === 'object' ? payload : {}),
-      referral_code: referralData.referral?.code ?? null,
-    };
     const res = await authFetch(`${PUBLIC_API_BASE}/orders`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(attributedPayload),
+      body: JSON.stringify(payload),
     });
     return toApiResult(res);
   },
