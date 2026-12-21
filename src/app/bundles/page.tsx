@@ -16,7 +16,8 @@ import {
   mapApiBundles,
 } from '@/lib/bundles';
 import { dataMbFromAssignment } from '@/lib/esim-balance';
-import { hasNumberExpired } from '@/lib/plan-validity';
+import { hasNumberExpired, NUMBER_GRACE_DAYS, PLAN_VALIDITY_DAYS } from '@/lib/plan-validity';
+import { trackSelectItem, trackViewItemList } from '@/lib/analytics';
 
 type CheckoutMode = 'standard' | 'topup';
 
@@ -87,7 +88,21 @@ function BundlesContent() {
       setLoading(true);
       try {
         const res = await BundlesApi.list<BundlesResponse>();
-        if (!cancelled) setBundles(mapApiBundles(res.data?.bundles ?? []));
+        if (!cancelled) {
+          const nextBundles = mapApiBundles(res.data?.bundles ?? []);
+          setBundles(nextBundles);
+          trackViewItemList(
+            nextBundles.map((bundle) => ({
+              id: bundle.id,
+              name: bundle.name,
+              price: bundle.price,
+              currency: bundle.currency,
+              dataMb: bundle.data_mb,
+              validityDays: bundle.validity_days,
+            })),
+            topupParam === '1' ? 'eSIM top-up plans' : 'eSIM plans'
+          );
+        }
       } catch {
         if (!cancelled) setBundles([]);
       } finally {
@@ -98,7 +113,7 @@ function BundlesContent() {
     return () => {
       cancelled = true;
     };
-  }, [country, authLoading]);
+  }, [country, authLoading, topupParam]);
 
   useEffect(() => {
     if (authLoading || topupParam !== '1') {
@@ -113,10 +128,17 @@ function BundlesContent() {
         if (!res.ok || cancelled) return;
         const body = res.body as { data?: unknown[] } | unknown[];
         const rows = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
-        const first = rows[0] as { plan_started_at?: string | null } | undefined;
-        if (!cancelled && first && hasNumberExpired(first.plan_started_at)) {
+        const first = rows[0] as {
+          plan_expires_at?: string | null;
+          plan_started_at?: string | null;
+        } | undefined;
+        if (
+          !cancelled &&
+          first &&
+          hasNumberExpired(first.plan_expires_at, first.plan_started_at)
+        ) {
           setExpiredNumberMessage(
-            'This number’s 30-day window from activation has ended, so it can’t be topped up. Choose a plan below to buy a new eSIM and a new number.'
+            `No top-up for ${NUMBER_GRACE_DAYS} days after the last ${PLAN_VALIDITY_DAYS}-day plan ended, so this number can’t be topped up. Choose a plan below to buy a new eSIM and a new number.`
           );
         }
       } catch {
@@ -155,6 +177,19 @@ function BundlesContent() {
 
   const selectBundle = (id: string | number) => {
     setSelectedBundleId(id);
+    const bundle = bundles.find((b) => String(b.id) === String(id));
+    if (!bundle) return;
+    trackSelectItem(
+      {
+        id: bundle.id,
+        name: bundle.name,
+        price: bundle.price,
+        currency: bundle.currency,
+        dataMb: bundle.data_mb,
+        validityDays: bundle.validity_days,
+      },
+      topupParam === '1' ? 'eSIM top-up plans' : 'eSIM plans'
+    );
   };
 
   const handleCheckout = async (referralCode: string | null = null) => {
@@ -183,16 +218,17 @@ function BundlesContent() {
               : [];
         const first = rows[0] as {
           id?: number;
+          plan_expires_at?: string | null;
           plan_started_at?: string | null;
           balances?: Record<string, unknown> | null;
           bundle?: { data_mb?: number | null };
           order_item?: { data_amount?: number | null };
           esim?: { msisdn?: string | null; phone_number?: string | null };
         } | undefined;
-        if (hasNumberExpired(first?.plan_started_at)) {
+        if (hasNumberExpired(first?.plan_expires_at, first?.plan_started_at)) {
           checkoutMode = 'standard';
           setExpiredNumberMessage(
-            'This number’s 30-day window from activation has ended, so it can’t be topped up. Choose a plan below to buy a new eSIM and a new number.'
+            `No top-up for ${NUMBER_GRACE_DAYS} days after the last ${PLAN_VALIDITY_DAYS}-day plan ended, so this number can’t be topped up. Choose a plan below to buy a new eSIM and a new number.`
           );
         } else {
           user_esim_id = first?.id;
