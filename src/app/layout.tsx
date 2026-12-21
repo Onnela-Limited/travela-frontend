@@ -8,7 +8,7 @@ import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
 
 const GA_MEASUREMENT_ID =
-  process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID ?? 'G-E0NQKTR0BM';
+  process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID ?? 'G-E0NQKT0RBM';
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ['latin'],

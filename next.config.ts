@@ -29,15 +29,15 @@ const securityHeaders = [
       "default-src 'self'",
       // Scripts: only same-origin (Next.js bundles). Remove 'unsafe-inline'
       // once next.js removes inline scripts (they use nonces in newer versions).
-      "script-src 'self' 'unsafe-inline'",
+      "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com",
       // Styles: inline styles are used heavily by Tailwind
       "style-src 'self' 'unsafe-inline'",
-      // Images: allow data URIs and our own origin
-      "img-src 'self' data: blob:",
+      // Images: allow data URIs, our own origin, and Google Analytics pixels
+      "img-src 'self' data: blob: https://www.googletagmanager.com https://*.google-analytics.com",
       // Fonts: same origin
       "font-src 'self' data:",
-      // API calls + payment gateway redirects. Extend this list only when needed.
-      `connect-src 'self' https://api.thetravela.com`,
+      // API calls + Google Analytics collection. Extend this list only when needed.
+      `connect-src 'self' https://api.thetravela.com https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.google.com`,
       // Frames: deny entirely (matches X-Frame-Options)
       "frame-ancestors 'none'",
       // Disallow plugins
