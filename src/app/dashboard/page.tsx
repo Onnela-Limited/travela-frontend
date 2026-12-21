@@ -25,6 +25,7 @@ import { displayBundleName } from '@/lib/bundles';
 import { dataMbFromAssignment } from '@/lib/esim-balance';
 import { resolvePaymentTargetUrl, extractPaymentUrl, normalizePaymentUrl } from '@/lib/payment';
 import { abandonUnpaidOrder, readDismissedUnpaidOrderIds } from '@/lib/unpaid-order';
+import { trackAddPaymentInfo, trackPurchase } from '@/lib/analytics';
 import { useBalancePoll } from '@/hooks/useBalancePoll';
 import {
   CheckCircle,
@@ -1167,6 +1168,25 @@ export default function DashboardPage() {
       setShowReceiptPrompt(true);
       setReceiptOrderId(String(orderId));
 
+      const retryItem = snapshot.items?.[0]?.bundle;
+      if (retryItem) {
+        trackAddPaymentInfo({
+          item: {
+            id: retryItem.id,
+            name: retryItem.name,
+            price: retryItem.price ?? amount,
+            currency: retryItem.currency ?? currency,
+            dataMb: retryItem.data_mb,
+            validityDays: retryItem.validity_days,
+          },
+          currency,
+          value: amount,
+          checkoutMode: unpaidOrder?.metadata?.checkoutMode ?? 'standard',
+          paymentRetry: true,
+          transactionId: orderId,
+        });
+      }
+
       paymentTab.location.href = targetUrl;
     } catch (e: unknown) {
       paymentTab?.close();
@@ -1384,6 +1404,34 @@ export default function DashboardPage() {
     if (!showReceiptPrompt || !pendingPayment?.order_id) return;
     if (!receiptOrderId) setReceiptOrderId(String(pendingPayment.order_id));
   }, [showReceiptPrompt, pendingPayment, receiptOrderId]);
+
+  useEffect(() => {
+    const orderId = pendingPayment?.order_id ?? receiptOrderId;
+    if (orderId == null) return;
+
+    const paidOrder = orders.find(
+      (order) => String(order.id) === String(orderId) && isPaidOrder(order)
+    );
+    if (!paidOrder) return;
+
+    const pendingItem = pendingPayment?.items?.[0]?.bundle;
+    const orderItem = paidOrder.order_items?.[0];
+    trackPurchase({
+      transactionId: paidOrder.id,
+      item: {
+        id: pendingItem?.id ?? orderItem?.bundle_id ?? orderItem?.id,
+        name: pendingItem?.name ?? orderItem?.bundle_name,
+        price: pendingItem?.price ?? orderItem?.price ?? paidOrder.total_amount,
+        currency: pendingItem?.currency ?? orderItem?.currency ?? paidOrder.currency,
+        dataMb: pendingItem?.data_mb ?? orderItem?.data_amount,
+        validityDays: pendingItem?.validity_days ?? orderItem?.validity_days,
+      },
+      currency: pendingPayment?.currency ?? paidOrder.currency,
+      value: pendingPayment?.total ?? paidOrder.total_amount,
+      checkoutMode: paidOrder.metadata?.checkoutMode ?? 'standard',
+      country: paidOrder.metadata?.country ?? pendingPayment?.country,
+    });
+  }, [orders, pendingPayment, receiptOrderId]);
 
   const dismissReceiptPrompt = () => {
     setShowReceiptPrompt(false);

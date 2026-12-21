@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import NationalitySelect from '@/components/checkout/NationalitySelect';
 import NewEsimNotice from '@/components/checkout/NewEsimNotice';
 import PartnerReferralField from '@/components/checkout/PartnerReferralField';
@@ -34,6 +34,13 @@ import {
 } from '@/lib/payment';
 import { clearBalancePoll, startBalancePoll } from '@/lib/balance-poll';
 import { abandonUnpaidOrder } from '@/lib/unpaid-order';
+import {
+  trackAddPaymentInfo,
+  trackBeginCheckout,
+  trackCheckoutStep,
+  trackPaymentStartFailed,
+  trackSignUp,
+} from '@/lib/analytics';
 
 interface CartBundle {
   id: string | number;
@@ -343,6 +350,37 @@ export default function CheckoutPage() {
   }, [step, isTopUpFlow, router]);
 
   const cartReady = cart !== null;
+  const analyticsItem = useMemo(() => {
+    if (!cart) return null;
+    return {
+      id: verifiedBundle?.id ?? cart.bundle.id,
+      name: verifiedBundle?.name ?? cart.bundle.name,
+      price: verifiedBundle?.price ?? cart.bundle.price,
+      currency: verifiedBundle?.currency ?? cart.bundle.currency,
+      dataMb: verifiedBundle?.data_mb ?? cart.bundle.data_mb,
+      validityDays: verifiedBundle?.validity_days ?? cart.bundle.validity_days,
+    };
+  }, [cart, verifiedBundle]);
+
+  useEffect(() => {
+    if (!cart || !analyticsItem) return;
+    trackBeginCheckout({
+      item: analyticsItem,
+      currency: analyticsItem.currency,
+      value: analyticsItem.price,
+      checkoutMode: cart.checkoutMode ?? 'standard',
+      country: cart.country,
+    });
+  }, [cart, analyticsItem]);
+
+  useEffect(() => {
+    if (!cartReady || !analyticsItem) return;
+    trackCheckoutStep({
+      step,
+      item: analyticsItem,
+      checkoutMode: cart?.checkoutMode ?? 'standard',
+    });
+  }, [cartReady, analyticsItem, step, cart?.checkoutMode]);
 
   // Keep the document from restoring or anchoring a previous scroll offset
   // while any checkout step is on screen.
@@ -574,6 +612,7 @@ export default function CheckoutPage() {
           : ''
       );
       setOtp('');
+      trackSignUp('checkout');
       setStep('otp');
     } catch (e: unknown) {
       const fallback =
@@ -933,6 +972,16 @@ export default function CheckoutPage() {
 
       savePendingPayment({ orderId, draftId, paymentUrl: targetUrl });
 
+      if (analyticsItem) {
+        trackAddPaymentInfo({
+          item: analyticsItem,
+          currency,
+          value: total,
+          checkoutMode: cart.checkoutMode ?? 'standard',
+          transactionId: orderId,
+        });
+      }
+
       if (cart && (isTopUpFlow || cart.simType === 'esim')) {
         startBalancePoll({ msisdn: cart.msisdn });
       }
@@ -951,6 +1000,7 @@ export default function CheckoutPage() {
       if (paymentTab && !paymentTab.closed) paymentTab.close();
       const fallback =
         e instanceof Error ? e.message : typeof e === 'string' ? e : String(e);
+      trackPaymentStartFailed(fallback || 'Could not continue to payment.');
       alert(fallback || 'Could not continue to payment.');
     } finally {
       setPaying(false);

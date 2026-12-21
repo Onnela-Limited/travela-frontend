@@ -15,6 +15,7 @@ import {
 } from '@/lib/bundles';
 import { dataMbFromAssignment } from '@/lib/esim-balance';
 import { hasNumberExpired, NUMBER_GRACE_DAYS, PLAN_VALIDITY_DAYS } from '@/lib/plan-validity';
+import { trackSelectItem, trackViewItemList } from '@/lib/analytics';
 
 type CheckoutMode = 'standard' | 'topup';
 
@@ -84,7 +85,21 @@ function BundlesContent() {
       setLoading(true);
       try {
         const res = await BundlesApi.list<BundlesResponse>();
-        if (!cancelled) setBundles(mapApiBundles(res.data?.bundles ?? []));
+        if (!cancelled) {
+          const nextBundles = mapApiBundles(res.data?.bundles ?? []);
+          setBundles(nextBundles);
+          trackViewItemList(
+            nextBundles.map((bundle) => ({
+              id: bundle.id,
+              name: bundle.name,
+              price: bundle.price,
+              currency: bundle.currency,
+              dataMb: bundle.data_mb,
+              validityDays: bundle.validity_days,
+            })),
+            topupParam === '1' ? 'eSIM top-up plans' : 'eSIM plans'
+          );
+        }
       } catch {
         if (!cancelled) setBundles([]);
       } finally {
@@ -95,7 +110,7 @@ function BundlesContent() {
     return () => {
       cancelled = true;
     };
-  }, [country, authLoading]);
+  }, [country, authLoading, topupParam]);
 
   useEffect(() => {
     if (authLoading || topupParam !== '1') {
@@ -159,6 +174,19 @@ function BundlesContent() {
 
   const selectBundle = (id: string | number) => {
     setSelectedBundleId(id);
+    const bundle = bundles.find((b) => String(b.id) === String(id));
+    if (!bundle) return;
+    trackSelectItem(
+      {
+        id: bundle.id,
+        name: bundle.name,
+        price: bundle.price,
+        currency: bundle.currency,
+        dataMb: bundle.data_mb,
+        validityDays: bundle.validity_days,
+      },
+      topupParam === '1' ? 'eSIM top-up plans' : 'eSIM plans'
+    );
   };
 
   const handleCheckout = async () => {
